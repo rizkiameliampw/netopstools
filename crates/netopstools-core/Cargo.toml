@@ -1,0 +1,23 @@
+[package]
+name = "netopstools-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ipnet.workspace = true
+rusqlite.workspace = true
+russh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serialport.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

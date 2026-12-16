@@ -1,0 +1,21 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# Tauri
+crates/netopstools-gui/src-tauri/target/
+crates/netopstools-gui/src-tauri/gen/
+
+# Local runtime data & secrets (never commit)
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.mxtsessions
+.env
+.env.*

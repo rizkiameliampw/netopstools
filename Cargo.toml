@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/netopstools-core",
+    "crates/netopstools-cli",
+    "crates/netopstools-gui/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ipnet = { version = "2", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+russh = "0.52"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+zeroize = { version = "1", features = ["derive"] }
+
+[workspace.dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Cryptography",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
