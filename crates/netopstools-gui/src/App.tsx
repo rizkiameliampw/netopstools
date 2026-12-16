@@ -20,6 +20,7 @@ import {
 import appIconUrl from "./assets/app-icon.png";
 import {
   ConsoleWorkspace,
+  openConsoleFromSpec,
   SessionsView,
   SettingsView,
   type ActiveConsoleTab,
@@ -242,6 +243,41 @@ export function App() {
       setLanError(String(err));
     } finally {
       setScanningLan(false);
+    }
+  }
+
+  async function handleReconnectConsoleTab(tabId: string) {
+    const target = consoleTabs.find((t) => t.tabId === tabId);
+    if (!target) return;
+    invoke("console_close", { sessionId: target.sessionId }).catch(() => {});
+    try {
+      const newSessionId = await openConsoleFromSpec(target.connectSpec);
+      setConsoleTabs((prev) =>
+        prev.map((t) =>
+          t.tabId === tabId
+            ? {
+                ...t,
+                sessionId: newSessionId,
+                connected: false,
+                stopped: false,
+                statusMessage: "Reconnecting...",
+              }
+            : t,
+        ),
+      );
+    } catch (err) {
+      setConsoleTabs((prev) =>
+        prev.map((t) =>
+          t.tabId === tabId
+            ? {
+                ...t,
+                connected: false,
+                stopped: true,
+                statusMessage: `Reconnect failed: ${String(err)}`,
+              }
+            : t,
+        ),
+      );
     }
   }
 
@@ -808,7 +844,7 @@ export function App() {
             onRefresh={refreshVaultAndSessions}
             onOpenTab={(newTab) => {
               setConsoleTabs((prev) => [...prev, newTab]);
-              setActiveConsoleId(newTab.sessionId);
+              setActiveConsoleId(newTab.tabId);
               setTab("console");
             }}
             onQuickPing={(h) => {
@@ -834,30 +870,36 @@ export function App() {
             comPorts={comPorts}
             terminalPrefs={terminalPrefs}
             onSelectTab={setActiveConsoleId}
-            onCloseTab={(id) => {
-              invoke("console_close", { sessionId: id }).catch(() => {});
+            onCloseTab={(tabId) => {
+              const target = consoleTabs.find((t) => t.tabId === tabId);
+              if (target) {
+                invoke("console_close", { sessionId: target.sessionId }).catch(() => {});
+              }
               setConsoleTabs((prev) => {
-                const next = prev.filter((t) => t.sessionId !== id);
-                if (activeConsoleId === id) {
-                  setActiveConsoleId(next.length > 0 ? next[next.length - 1].sessionId : null);
+                const next = prev.filter((t) => t.tabId !== tabId);
+                if (activeConsoleId === tabId) {
+                  setActiveConsoleId(next.length > 0 ? next[next.length - 1].tabId : null);
                 }
                 return next;
               });
             }}
             onOpenTab={(newTab) => {
               setConsoleTabs((prev) => [...prev, newTab]);
-              setActiveConsoleId(newTab.sessionId);
+              setActiveConsoleId(newTab.tabId);
             }}
-            onUpdateTabStatus={(id, connected, message) => {
+            onReconnectTab={handleReconnectConsoleTab}
+            onUpdateTabStatus={(tabId, connected, message) => {
               setConsoleTabs((prev) =>
                 prev.map((t) =>
-                  t.sessionId === id ? { ...t, connected, statusMessage: message } : t,
+                  t.tabId === tabId
+                    ? { ...t, connected, stopped: !connected, statusMessage: message }
+                    : t,
                 ),
               );
             }}
-            onChangeTabProfile={(id: string, profile: HighlightProfileId) => {
+            onChangeTabProfile={(tabId: string, profile: HighlightProfileId) => {
               setConsoleTabs((prev) =>
-                prev.map((t) => (t.sessionId === id ? { ...t, highlightProfile: profile } : t)),
+                prev.map((t) => (t.tabId === tabId ? { ...t, highlightProfile: profile } : t)),
               );
             }}
             onRefreshComPorts={refreshComPorts}

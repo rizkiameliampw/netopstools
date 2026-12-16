@@ -31,13 +31,78 @@ import type {
   SessionRecord,
 } from "./types";
 
+export type ConsoleConnectSpec =
+  | {
+      kind: "ssh";
+      host: string;
+      port: number;
+      username: string | null;
+      password: string | null;
+      credentialId: number | null;
+      legacySsh: boolean;
+      autoLog: boolean;
+    }
+  | {
+      kind: "telnet";
+      host: string;
+      port: number;
+      autoLog: boolean;
+    }
+  | {
+      kind: "serial";
+      portName: string;
+      baudRate: number;
+      dataBits: number;
+      parity: string;
+      stopBits: number;
+      flowControl: string;
+      autoLog: boolean;
+    };
+
+export async function openConsoleFromSpec(spec: ConsoleConnectSpec): Promise<string> {
+  if (spec.kind === "ssh") {
+    return invoke<string>("open_ssh_session", {
+      host: spec.host,
+      port: spec.port,
+      username: spec.username,
+      password: spec.password,
+      credentialId: spec.credentialId,
+      legacySsh: spec.legacySsh,
+      autoLog: spec.autoLog,
+      cols: 120,
+      rows: 34,
+    });
+  }
+  if (spec.kind === "telnet") {
+    return invoke<string>("open_telnet_session", {
+      host: spec.host,
+      port: spec.port,
+      autoLog: spec.autoLog,
+      cols: 120,
+      rows: 34,
+    });
+  }
+  return invoke<string>("open_serial_session", {
+    portName: spec.portName,
+    baudRate: spec.baudRate,
+    dataBits: spec.dataBits,
+    parity: spec.parity,
+    stopBits: spec.stopBits,
+    flowControl: spec.flowControl,
+    autoLog: spec.autoLog,
+  });
+}
+
 export interface ActiveConsoleTab {
+  tabId: string;
   sessionId: string;
   title: string;
   protocol: "ssh" | "telnet" | "serial";
   connected: boolean;
+  stopped: boolean;
   statusMessage: string;
   highlightProfile: HighlightProfileId;
+  connectSpec: ConsoleConnectSpec;
 }
 
 export type ThemeMode = "system" | "dark" | "light";
@@ -177,46 +242,48 @@ export function SessionsView({
   async function handleConnectSaved(s: SessionRecord) {
     setErrorMsg(null);
     try {
-      let sessionId = "";
-      if (s.protocol === "ssh") {
-        sessionId = await invoke<string>("open_ssh_session", {
-          host: s.host ?? "",
-          port: s.port ?? 22,
-          username: s.username,
-          password: null,
-          credentialId: s.credential_id,
-          legacySsh: s.legacy_ssh,
-          autoLog: s.auto_log,
-          cols: 120,
-          rows: 34,
-        });
-      } else if (s.protocol === "telnet") {
-        sessionId = await invoke<string>("open_telnet_session", {
-          host: s.host ?? "",
-          port: s.port ?? 23,
-          autoLog: s.auto_log,
-          cols: 120,
-          rows: 34,
-        });
-      } else {
-        sessionId = await invoke<string>("open_serial_session", {
-          portName: s.serial_port ?? "COM1",
-          baudRate: s.baud_rate ?? 9600,
-          dataBits: s.data_bits ?? 8,
-          parity: s.parity ?? "none",
-          stopBits: s.stop_bits ?? 1,
-          flowControl: s.flow_control ?? "none",
-          autoLog: s.auto_log,
-        });
-      }
+      const connectSpec: ConsoleConnectSpec =
+        s.protocol === "ssh"
+          ? {
+              kind: "ssh",
+              host: s.host ?? "",
+              port: s.port ?? 22,
+              username: s.username,
+              password: null,
+              credentialId: s.credential_id,
+              legacySsh: s.legacy_ssh,
+              autoLog: s.auto_log,
+            }
+          : s.protocol === "telnet"
+            ? {
+                kind: "telnet",
+                host: s.host ?? "",
+                port: s.port ?? 23,
+                autoLog: s.auto_log,
+              }
+            : {
+                kind: "serial",
+                portName: s.serial_port ?? "COM1",
+                baudRate: s.baud_rate ?? 9600,
+                dataBits: s.data_bits ?? 8,
+                parity: s.parity ?? "none",
+                stopBits: s.stop_bits ?? 1,
+                flowControl: s.flow_control ?? "none",
+                autoLog: s.auto_log,
+              };
+
+      const sessionId = await openConsoleFromSpec(connectSpec);
 
       onOpenTab({
+        tabId: sessionId,
         sessionId,
         title: s.name,
         protocol: s.protocol,
         connected: false,
+        stopped: false,
         statusMessage: "Connecting...",
         highlightProfile: "network",
+        connectSpec,
       });
     } catch (e) {
       setErrorMsg(String(e));
@@ -791,11 +858,12 @@ interface ConsoleWorkspaceProps {
   credentials: CredentialSummary[];
   comPorts: SerialPortInfo[];
   terminalPrefs: TerminalPreferences;
-  onSelectTab: (id: string) => void;
-  onCloseTab: (id: string) => void;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
   onOpenTab: (tab: ActiveConsoleTab) => void;
-  onUpdateTabStatus: (id: string, connected: boolean, message: string) => void;
-  onChangeTabProfile: (id: string, profile: HighlightProfileId) => void;
+  onReconnectTab: (tabId: string) => void;
+  onUpdateTabStatus: (tabId: string, connected: boolean, message: string) => void;
+  onChangeTabProfile: (tabId: string, profile: HighlightProfileId) => void;
   onRefreshComPorts: () => void;
 }
 
@@ -808,6 +876,7 @@ export function ConsoleWorkspace({
   onSelectTab,
   onCloseTab,
   onOpenTab,
+  onReconnectTab,
   onUpdateTabStatus,
   onChangeTabProfile,
   onRefreshComPorts,
@@ -831,65 +900,61 @@ export function ConsoleWorkspace({
   async function handleQuickConnect() {
     setErrorMsg(null);
     try {
-      if (proto === "ssh") {
-        const sessionId = await invoke<string>("open_ssh_session", {
-          host: host.trim(),
-          port: Number(port),
-          username: credId ? null : username.trim() || null,
-          password: credId ? null : password || null,
-          credentialId: credId ? Number(credId) : null,
-          legacySsh: true,
-          autoLog: true,
-          cols: 120,
-          rows: 34,
-        });
-        onOpenTab({
-          sessionId,
-          title: `SSH ${host.trim()}`,
-          protocol: "ssh",
-          connected: false,
-          statusMessage: "Connecting...",
-          highlightProfile: terminalPrefs.defaultProfile,
-        });
-      } else if (proto === "telnet") {
-        const sessionId = await invoke<string>("open_telnet_session", {
-          host: host.trim(),
-          port: Number(port),
-          autoLog: true,
-          cols: 120,
-          rows: 34,
-        });
-        onOpenTab({
-          sessionId,
-          title: `Telnet ${host.trim()}`,
-          protocol: "telnet",
-          connected: false,
-          statusMessage: "Connecting...",
-          highlightProfile: terminalPrefs.defaultProfile,
-        });
-      } else {
-        const sessionId = await invoke<string>("open_serial_session", {
-          portName: comPort,
-          baudRate: Number(baudRate),
-          dataBits: 8,
-          parity: "none",
-          stopBits: 1,
-          flowControl: "none",
-          autoLog: true,
-        });
-        onOpenTab({
-          sessionId,
-          title: `${comPort} (${baudRate})`,
-          protocol: "serial",
-          connected: false,
-          statusMessage: "Opening COM port...",
-          highlightProfile: terminalPrefs.defaultProfile,
-        });
-      }
+      const connectSpec: ConsoleConnectSpec =
+        proto === "ssh"
+          ? {
+              kind: "ssh",
+              host: host.trim(),
+              port: Number(port),
+              username: credId ? null : username.trim() || null,
+              password: credId ? null : password || null,
+              credentialId: credId ? Number(credId) : null,
+              legacySsh: true,
+              autoLog: true,
+            }
+          : proto === "telnet"
+            ? {
+                kind: "telnet",
+                host: host.trim(),
+                port: Number(port),
+                autoLog: true,
+              }
+            : {
+                kind: "serial",
+                portName: comPort,
+                baudRate: Number(baudRate),
+                dataBits: 8,
+                parity: "none",
+                stopBits: 1,
+                flowControl: "none",
+                autoLog: true,
+              };
+
+      const sessionId = await openConsoleFromSpec(connectSpec);
+      const title =
+        proto === "ssh"
+          ? `SSH ${host.trim()}`
+          : proto === "telnet"
+            ? `Telnet ${host.trim()}`
+            : `${comPort} (${baudRate})`;
+
+      onOpenTab({
+        tabId: sessionId,
+        sessionId,
+        title,
+        protocol: proto,
+        connected: false,
+        stopped: false,
+        statusMessage: proto === "serial" ? "Opening COM port..." : "Connecting...",
+        highlightProfile: terminalPrefs.defaultProfile,
+        connectSpec,
+      });
     } catch (e) {
       setErrorMsg(String(e));
     }
   }
+
+  const activeTab = tabs.find((t) => t.tabId === activeTabId) ?? null;
 
   return (
     <section className="panel-stack fill-height">
@@ -1007,9 +1072,9 @@ export function ConsoleWorkspace({
       <div className="tab-strip">
         {tabs.map((t) => (
           <div
-            key={t.sessionId}
-            className={`console-tab ${t.sessionId === activeTabId ? "active" : ""}`}
-            onClick={() => onSelectTab(t.sessionId)}
+            key={t.tabId}
+            className={`console-tab ${t.tabId === activeTabId ? "active" : ""}`}
+            onClick={() => onSelectTab(t.tabId)}
           >
             <span className={`dot ${t.connected ? "ok" : "warn"}`} />
             <Terminal size={13} />
@@ -1019,7 +1084,7 @@ export function ConsoleWorkspace({
               className="icon-btn"
               onClick={(e) => {
                 e.stopPropagation();
-                onCloseTab(t.sessionId);
+                onCloseTab(t.tabId);
               }}
             >
               <X size={12} />
@@ -1031,15 +1096,24 @@ export function ConsoleWorkspace({
             No active sessions. Use Quick Connect above or open a Saved Session.
           </div>
         )}
-        {activeTabId && (
+        {activeTab && (
           <div className="tab-strip-right">
+            <button
+              type="button"
+              className={`btn ${activeTab.stopped ? "primary" : ""}`}
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={() => onReconnectTab(activeTab.tabId)}
+              title="Reconnect / Restart session (or press R when stopped)"
+            >
+              <RefreshCw size={12} /> Reconnect
+            </button>
             <span className="muted" style={{ fontSize: 11.5 }}>Highlight:</span>
             <select
               className="input compact-input"
               style={{ width: 140 }}
-              value={tabs.find((t) => t.sessionId === activeTabId)?.highlightProfile ?? "network"}
+              value={activeTab.highlightProfile}
               onChange={(e) =>
-                onChangeTabProfile(activeTabId, e.target.value as HighlightProfileId)
+                onChangeTabProfile(activeTab.tabId, e.target.value as HighlightProfileId)
               }
             >
               <option value="network">Network Device</option>
@@ -1053,12 +1127,16 @@ export function ConsoleWorkspace({
       <div className="terminal-host" style={{ backgroundColor: terminalPrefs.background }}>
         {tabs.map((t) => (
           <TerminalPane
-            key={t.sessionId}
+            key={t.tabId}
             sessionId={t.sessionId}
-            active={t.sessionId === activeTabId}
+            title={t.title}
+            active={t.tabId === activeTabId}
+            stopped={t.stopped}
             prefs={terminalPrefs}
             highlightProfile={t.highlightProfile}
-            onStatusChange={(connected, msg) => onUpdateTabStatus(t.sessionId, connected, msg)}
+            onStatusChange={(connected, msg) => onUpdateTabStatus(t.tabId, connected, msg)}
+            onReconnect={() => onReconnectTab(t.tabId)}
+            onCloseTab={() => onCloseTab(t.tabId)}
           />
         ))}
       </div>
